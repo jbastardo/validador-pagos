@@ -88,6 +88,23 @@ El dashboard web mostraba 0 aprobados por Megasoft, no reflejaba las validacione
 
 ---
 
+## 2026-11-03 — Corrección de Distorsión de Clientes en Sugerencias de Facturas Odoo (Cashea / POS)
+
+### Problema
+En pagos reportados de Cashea (como la orden #240310190 de Anthony Stevens Labrador Escalona, CI 20978603), el nombre del cliente se distorsionó a "LEONEL JAVIER GOMEZ SOTO". Esto ocurrió porque el 2 de noviembre Leonel realizó una compra en Odoo POS por un monto similar en Bs (23.129,08 Bs vs 23.128,96 Bs). Al abrir el modal de cajero en Conciliación, `searchOdooFacturas` sugirió la factura de Leonel basada únicamente en monto (ignorando la cédula), y al pulsar el botón "Usar factura", se sobreescribía ciegamente el campo `cliente` del pago.
+
+### Cambios
+1. **`validador-pagos/server/odoo.ts` & `server/odoo.ts`** (`searchOdooFacturas`):
+   - Integrada validación de `cleanRif`: si se provee RIF/Cédula, busca los partners en Odoo por `vat` y prioriza con +80/+90 puntos la coincidencia exacta de identidad.
+   - Si un pedido coincide únicamente en monto pero tiene un RIF o cliente diferente, se reduce el score a 10 y se clasifica explícitamente como "Monto Bs similar de OTRO cliente" para evitar falsos positivos.
+2. **`validador-pagos/client/src/pages/Conciliacion.tsx`**:
+   - El botón "Usar" sugerencia en los 3 modales de cajero (`cajPend`, `cajero`, `cajFC`) ahora solo asigna el nombre del cliente si el campo `cliente` actual está vacío (`!cliente`), preservando siempre el nombre original del comprador importado desde Cashea.
+3. **Auditoría & Corrección de Datos**:
+   - Se auditó el 100% del historial de Cashea (1.202 pagos): este era el único caso real con cliente cruzado en toda la base de datos.
+   - Se corrigió el pago ID 12712 a `cliente: "ANTHONY STEVENS LABRADOR ESCALONA"`.
+
+---
+
 ## Reglas Universales de Negocio
 
 ### Nombres de Productos (Odoo)

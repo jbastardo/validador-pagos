@@ -69,10 +69,11 @@ El dashboard consolida dos universos de pagos:
 
 ### 4.2. Asistente y Autocompletado de Facturas Odoo (`/api/odoo/buscar-factura`)
 - **Problema que resuelve**: Los cajeros a menudo conciliaban pagos en la web sin escribir la factura, provocando alertas de "Sin Factura" cuando la venta ya estaba facturada en la máquina fiscal de Odoo.
-- **Funcionamiento**:
-  - Al abrir el modal de conciliación, el backend consulta `pos.order` buscando órdenes del cliente dentro de la fecha con montos coincidentes (o cercanos).
+- **Funcionamiento y Salvaguardas**:
+  - Al abrir el modal de conciliación, el backend consulta `pos.order` buscando órdenes del cliente dentro de la fecha con coincidencia exacta de Cédula/RIF (`res.partner.vat`) y montos coincidentes.
+  - Prioriza con alta puntuación (+80/+90) la coincidencia de Cédula/RIF para evitar que compras con montos similares de clientes distintos se confundan.
   - Extrae el número de factura fiscal (`mf_invoice_number`, ej. `70695`, `12711`) y el nombre de la orden (ej. `CAJA-01/58670`).
-  - La interfaz muestra una tarjeta con botón **"Usar"**, rellenando el campo `factura` en un solo clic.
+  - La interfaz muestra una tarjeta con botón **"Usar"**, rellenando el campo `factura` en un solo clic sin sobreescribir el nombre de clientes ya registrados (como en Cashea).
 
 ### 4.3. Reglas Universales de Integración con Odoo
 - **Nombres de Productos**: Está estrictamente prohibido alterar o limpiar nombres de productos devueltos por Odoo con funciones como `cleanName` o regex. Siempre se debe utilizar y mostrar el valor exacto de `display_name` (ej. `[SKU] Nombre Original`).
