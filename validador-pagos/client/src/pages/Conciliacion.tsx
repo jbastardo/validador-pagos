@@ -1196,7 +1196,7 @@ export default function Conciliacion() {
                           className="h-6 text-[11px] px-2 bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900 font-medium shrink-0"
                           onClick={() => {
                             setCajPendFactura(sug.facturaSugerida);
-                            if (sug.partnerName && sug.partnerName !== "Sin cliente") {
+                            if (!cajPendCliente && sug.partnerName && sug.partnerName !== "Sin cliente") {
                               setCajPendCliente(sug.partnerName);
                             }
                           }}
@@ -1290,7 +1290,7 @@ export default function Conciliacion() {
                           className="h-6 text-[11px] px-2 bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900 font-medium shrink-0"
                           onClick={() => {
                             setCajeroFactura(sug.facturaSugerida);
-                            if (sug.partnerName && sug.partnerName !== "Sin cliente") {
+                            if (!cajeroCliente && sug.partnerName && sug.partnerName !== "Sin cliente") {
                               setCajeroCliente(sug.partnerName);
                             }
                           }}
@@ -1379,7 +1379,7 @@ export default function Conciliacion() {
                           className="h-6 text-[11px] px-2 bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900 font-medium shrink-0"
                           onClick={() => {
                             setCajFCFactura(sug.facturaSugerida);
-                            if (sug.partnerName && sug.partnerName !== "Sin cliente") {
+                            if (!cajFCCliente && sug.partnerName && sug.partnerName !== "Sin cliente") {
                               setCajFCCliente(sug.partnerName);
                             }
                           }}

@@ -221,7 +221,24 @@ export async function searchOdooFacturas(params: {
   const dateStr = params.fecha ? params.fecha.slice(0, 10) : new Date().toISOString().slice(0, 10);
   const qStr = (params.q || "").trim().toLowerCase();
   const cleanCli = (params.cliente || "").trim().toLowerCase();
+  const cleanRif = (params.rif || "").replace(/\D/g, "");
   const montoNum = parseFloat((params.monto || "0").replace(",", "."));
+
+  // 1. Si viene RIF, buscar partners asociados en Odoo para validar coincidencia exacta
+  let rifPartnerIds: number[] = [];
+  if (cleanRif.length >= 6) {
+    try {
+      const pResults = await searchRead("res.partner", [
+        "|", "|",
+        ["vat", "ilike", cleanRif],
+        ["vat", "ilike", `V${cleanRif}`],
+        ["vat", "ilike", `V-${cleanRif}`]
+      ], ["id", "name", "vat"], 10);
+      rifPartnerIds = pResults.map((p: any) => p.id);
+    } catch (e: any) {
+      console.warn("[odoo] Error buscando partner por RIF:", e.message);
+    }
+  }
 
   // Buscar pedidos POS del día
   const domain: any[] = [
@@ -240,10 +257,12 @@ export async function searchOdooFacturas(params: {
   const results: any[] = [];
 
   for (const o of posOrders) {
+    const partnerId = o.partner_id ? o.partner_id[0] : null;
     const pName = (o.partner_id ? o.partner_id[1] : "").toLowerCase();
     const mf = (o.mf_invoice_number || "").trim();
     const invName = o.account_move ? o.account_move[1] : "";
     const oBs = Number(o.foreign_amount_total) || 0;
+    const isRifMatch = partnerId && rifPartnerIds.includes(partnerId);
 
     let score = 0;
     const reasons: string[] = [];
@@ -253,17 +272,34 @@ export async function searchOdooFacturas(params: {
       if (mf.toLowerCase().includes(qStr)) { score += 80; reasons.push("Coincide Nro Factura Fiscal"); }
       if (invName.toLowerCase().includes(qStr)) { score += 70; reasons.push("Coincide Factura Odoo"); }
       if (pName.includes(qStr)) { score += 60; reasons.push("Coincide Cliente"); }
+      if (isRifMatch) { score += 90; reasons.push("Coincide Cédula / RIF"); }
     } else {
-      // Coincidencia automática por cliente
-      if (cleanCli && pName && (pName.includes(cleanCli) || cleanCli.includes(pName.slice(0, 10)))) {
+      // Coincidencia exacta por Cédula / RIF
+      if (isRifMatch) {
+        score += 80;
+        reasons.push("Coincide Cédula / RIF");
+      }
+
+      // Coincidencia automática por nombre de cliente
+      const hasClientMatch = !!(cleanCli && pName && (pName.includes(cleanCli) || cleanCli.includes(pName.slice(0, 10))));
+      if (hasClientMatch) {
         score += 50;
         reasons.push("Cliente coincide");
       }
 
       // Coincidencia por monto en Bs (margen de 2 Bs por redondeo/tasa)
       if (montoNum > 0 && oBs > 0 && Math.abs(montoNum - oBs) < 2) {
-        score += 40;
-        reasons.push(`Monto Bs exacto (${oBs.toFixed(2)})`);
+        if (isRifMatch || hasClientMatch) {
+          score += 40;
+          reasons.push(`Monto Bs exacto (${oBs.toFixed(2)})`);
+        } else if (!cleanCli && cleanRif.length === 0) {
+          score += 20;
+          reasons.push(`Monto Bs similar (${oBs.toFixed(2)})`);
+        } else {
+          // Si hay RIF o cliente pero no coinciden, es otra persona diferente
+          score += 10;
+          reasons.push(`Monto Bs similar de OTRO cliente (${oBs.toFixed(2)})`);
+        }
       }
     }
 
