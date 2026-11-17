@@ -105,6 +105,27 @@ En pagos reportados de Cashea (como la orden #240310190 de Anthony Stevens Labra
 
 ---
 
+## 2026-11-17 — Corrección de Detección de Pagos Duplicados (Precisión Flotante y Prefijos Bancarios)
+
+### Problema
+Un pago reportado dos veces (Pago Móvil vs Transferencia interbancaria hacia BNC) no fue bloqueado por el validador a pesar de tener la misma referencia terminal (`334693`) y el mismo cliente (CI 31270269):
+1. **Prefijos y rellenos bancarios:** El Pago Móvil BNC llegó como `000966334693` (12 dígitos con código de terminal `000966`), mientras que la transferencia BDV llegó como `00000334693` (11 dígitos con ceros a la izquierda). La comparación por 10 dígitos extraía `0966334693` vs `0000334693`, sin coincidencia directa.
+2. **Bug de coma flotante en IEEE 754:** La comparación de montos `14.624,00` vs `14.623,98` (`Math.abs(14624.00 - 14623.98)`) produjo `0.020000000000436557`, lo que superó estrictamente la cota previa `<= 0.02`.
+3. **Ausencia de cruce por RIF y longitud variable:** No se evaluaba la cédula/RIF en la función de duplicados ni se permitía flexibilidad en diferencias de centavos cuando la coincidencia en los dígitos finales era fuerte (>= 6 dígitos).
+
+### Cambios
+1. **`validador-pagos/server/db.ts` (`checkDuplicado`)**:
+   - Corrección matemática con redondeo explícito de dos decimales: `Math.round(Math.abs(pMonto - montoNorm) * 100) / 100`.
+   - Para coincidencias de 6 o más dígitos terminales de referencia:
+     - Se amplió la tolerancia a `<= 1.00 Bs` para admitir redondeos de centavos en vouchers y cuotas.
+     - Se activó cruce por Cédula/RIF idéntico (`cleanRif === pRif`).
+   - Para 4 y 5 dígitos terminales: tolerancia estricta de hasta `0.05 Bs`.
+   - Soporte del parámetro `excludeId` para excluir el propio ID al editar un pago existente.
+2. **`validador-pagos/server/routes.ts`**:
+   - Actualizadas las llamadas a `checkDuplicado` en creación (`POST /api/pagos`), importación de Cashea (`POST /api/pagos/upload-cashea`) y edición (`PATCH /api/pagos/:id/editar`) pasando el campo `rif` y `id` correspondiente.
+
+---
+
 ## Reglas Universales de Negocio
 
 ### Nombres de Productos (Odoo)

@@ -139,7 +139,7 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ message: "Datos inválidos", errors: parsed.error.flatten() });
       const data = parsed.data;
-      const dup = await checkDuplicado(data.referencia, data.monto, data.fechaPago, data.tipoPago, data.bancoReceptor, data.celular);
+      const dup = await checkDuplicado(data.referencia, data.monto, data.fechaPago, data.tipoPago, data.bancoReceptor, data.celular, data.rif);
       if (dup) return res.status(409).json({
         message: "Pago duplicado detectado",
         duplicado: { id: dup.id, fechaPago: dup.fechaPago, monto: dup.monto, referencia: dup.referencia, tipoPago: dup.tipoPago },
@@ -223,7 +223,7 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       for (const pagoCashea of parseResult.pagos) {
         // Verificar duplicado usando checkDuplicado (misma lógica que POST /api/pagos)
         const dup = await checkDuplicado(
-          pagoCashea.referencia, pagoCashea.monto, pagoCashea.fechaPago, "PagoMovil", "0191", pagoCashea.celular
+          pagoCashea.referencia, pagoCashea.monto, pagoCashea.fechaPago, "PagoMovil", "0191", pagoCashea.celular, pagoCashea.rif
         );
         if (dup) {
           duplicados++;
@@ -521,8 +521,9 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       const refFinal = referencia ?? pago?.referencia ?? "";
       const bancoReceptorFinal = bancoReceptor ?? pago?.bancoReceptor ?? "";
       const celularFinal = celular ?? pago?.celular ?? "";
+      const rifFinal = rif ?? pago?.rif ?? "";
       const tipoPagoFinal = pago?.tipoPago ?? "PagoMovil";
-      const dup = await checkDuplicado(refFinal, montoFinal, fechaPagoFinal, tipoPagoFinal, bancoReceptorFinal, celularFinal);
+      const dup = await checkDuplicado(refFinal, montoFinal, fechaPagoFinal, tipoPagoFinal, bancoReceptorFinal, celularFinal, rifFinal, id);
       if (dup && String(dup.id) !== String(id)) {
         return res.status(409).json({
           message: "Pago duplicado detectado",

@@ -144,16 +144,21 @@ export async function updatePagoEdicion(id: string | number, data: {
 }
 
 export async function checkDuplicado(
-  referencia: string, monto: string, fechaPago: string, tipoPago: string, bancoReceptor?: string, celular?: string
+  referencia: string, monto: string, fechaPago: string, tipoPago: string, bancoReceptor?: string, celular?: string, rif?: string, excludeId?: number | string
 ) {
   const allPagos = await db.select().from(pagos);
   const normalizeRef = (ref: string) => ref.replace(/\D/g, "").padStart(10, "0").slice(-10);
   const bancoCode = extractBancoCode(bancoReceptor ?? "");
+  const cleanRif = (rif || "").replace(/\D/g, "");
+
+  const activePagos = excludeId
+    ? allPagos.filter(p => String(p.id) !== String(excludeId))
+    : allPagos;
 
   if (referencia?.trim()) {
     const refNorm = normalizeRef(referencia);
     if (refNorm !== "0000000000") {
-      const dup = allPagos.find(p => {
+      const dup = activePagos.find(p => {
         const pRefNorm = normalizeRef(p.referencia || "");
         return pRefNorm === refNorm && extractBancoCode(p.bancoReceptor) === bancoCode;
       });
@@ -168,12 +173,27 @@ export async function checkDuplicado(
       for (const n of [6, 5, 4]) {
         if (digits.length < n) continue;
         const suffix = digits.slice(-n);
-        const dupT = allPagos.find(p => {
+        const dupT = activePagos.find(p => {
           const pDigits = (p.referencia || "").replace(/\D/g, "");
           if (pDigits.length < n) return false;
-          return pDigits.slice(-n) === suffix &&
-            Math.abs((parseFloat((p.monto || "0").replace(",", ".")) || 0) - montoNorm) <= 0.02 &&
-            extractBancoCode(p.bancoReceptor) === bancoCode;
+          if (pDigits.slice(-n) !== suffix) return false;
+          if (extractBancoCode(p.bancoReceptor) !== bancoCode) return false;
+
+          const pMonto = parseFloat((p.monto || "0").replace(",", ".")) || 0;
+          // Redondeo a 2 decimales para evitar el bug de punto flotante de IEEE 754 (ej. 14624.00 - 14623.98 = 0.020000000000436557 > 0.02)
+          const diffMonto = Math.round(Math.abs(pMonto - montoNorm) * 100) / 100;
+
+          // Si coinciden 6 o más dígitos de la referencia:
+          if (n >= 6) {
+            // Tolerancia de hasta 1.00 Bs (cubre redondeos de centavos en vouchers y diferencias de cálculo)
+            if (diffMonto <= 1.00) return true;
+            // O si coincide la cédula / RIF del cliente
+            const pRif = (p.rif || "").replace(/\D/g, "");
+            if (cleanRif && pRif && cleanRif === pRif) return true;
+          }
+
+          // Para 5 o 4 dígitos de sufijo, exigir coincidencia estricta de monto (hasta 0.05 Bs de tolerancia)
+          return diffMonto <= 0.05;
         });
         if (dupT) return dupT;
       }
@@ -181,11 +201,16 @@ export async function checkDuplicado(
   }
 
   if (tipoPago === "PagoMovil" && !referencia?.trim()) {
-    return allPagos.find(p =>
-      p.tipoPago === "PagoMovil" && !p.referencia?.trim() &&
-      p.monto === monto && p.fechaPago === fechaPago &&
-      (p.celular || "").trim() === (celular ?? "").trim()
-    ) || null;
+    const montoNorm = parseFloat(monto.replace(",", ".")) || 0;
+    return activePagos.find(p => {
+      if (p.tipoPago !== "PagoMovil" || p.referencia?.trim()) return false;
+      const pMonto = parseFloat((p.monto || "0").replace(",", ".")) || 0;
+      const diffMonto = Math.round(Math.abs(pMonto - montoNorm) * 100) / 100;
+      return diffMonto <= 0.05 &&
+        p.fechaPago === fechaPago &&
+        (p.celular || "").trim() === (celular ?? "").trim() &&
+        extractBancoCode(p.bancoReceptor) === bancoCode;
+    }) || null;
   }
   return null;
 }

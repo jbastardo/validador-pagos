@@ -77,3 +77,11 @@ El dashboard consolida dos universos de pagos:
 
 ### 4.3. Reglas Universales de Integración con Odoo
 - **Nombres de Productos**: Está estrictamente prohibido alterar o limpiar nombres de productos devueltos por Odoo con funciones como `cleanName` o regex. Siempre se debe utilizar y mostrar el valor exacto de `display_name` (ej. `[SKU] Nombre Original`).
+
+### 4.4. Detección Inteligente de Pagos Duplicados (`checkDuplicado`)
+- **Regla 1 (Referencia 10 Dígitos & Banco)**: Normaliza la referencia a sus últimos 10 dígitos numéricos y compara con el mismo banco receptor.
+- **Regla 2 (Sufijos de 4, 5 y 6+ Dígitos & RIF / Monto con Redondeo)**:
+  - Ante diferencias de formateo de bancos (prefijos de terminal como `000966...` vs rellenos de ceros `00000...`), evalúa sufijos de 6, 5 y 4 dígitos.
+  - Para coincidencias de 6+ dígitos: tolera diferencias de redondeo de hasta 1.00 Bs o coincidencia exacta de Cédula/RIF (`cleanRif === pRif`).
+  - Para 4 y 5 dígitos: tolerancia estricta de hasta 0.05 Bs.
+  - Elimina fallas de precisión flotante IEEE 754 mediante redondeo explícito (`Math.round(...) / 100`).
