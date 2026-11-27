@@ -18,6 +18,7 @@ import {
 } from "./db";
 import { parseExtractoExcel } from "./extractos";
 import { parseCasheaExcel } from "./casheaParser";
+import { parseBankExtractText } from "../shared/extractUtils";
 import { z } from "zod";
 import { BANCOS_RECEPTOR_META, extractos, pagos, solicitudMensajes, solicitudes } from "../shared/schema";
 import { searchClientes, searchProductos, createCliente, getOdooPosStats, searchOdooFacturas } from "./odoo";
@@ -311,12 +312,50 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ message: "Datos inválidos" });
-      const updated = await updatePagoEstado(id, parsed.data.estado, parsed.data.validadoPor, parsed.data.observaciones);
+      const { estado, validadoPor, observaciones } = parsed.data;
+
+      // Si se está marcando como "Verificado" y se ingresó texto en observaciones:
+      if (estado === "Verificado" && observaciones?.trim()) {
+        const extractInfo = parseBankExtractText(observaciones);
+        if (extractInfo) {
+          const pagos = await getPagos();
+          const pagoActual = pagos.find((p: any) => String(p.id) === String(id));
+          if (pagoActual) {
+            const pagoMontoNum = parseFloat(String(pagoActual.monto || "0").replace(",", "."));
+            const diffMonto = Math.round(Math.abs(extractInfo.montoNum - pagoMontoNum) * 100) / 100;
+
+            // Si hay una discrepancia mayor a 1.00 Bs entre el pago registrado y el extracto bancario pegado:
+            if (diffMonto > 1.00) {
+              return res.status(400).json({
+                message: `El monto registrado en el pago (Bs. ${pagoActual.monto}) no coincide con el extracto bancario pegado (Bs. ${extractInfo.montoFormatted}). Diferencia de Bs. ${diffMonto.toFixed(2)}. Corrija el monto antes de verificar.`,
+                extractMonto: extractInfo.montoNum,
+                pagoMonto: pagoMontoNum,
+                diff: diffMonto,
+              });
+            }
+
+            // Si la discrepancia es menor o igual a 1.00 Bs (diferencia de céntimos):
+            // Sincronizar automáticamente el monto exacto del extracto bancario y actualizar referencia si la del extracto es más completa
+            if (diffMonto > 0 && diffMonto <= 1.00) {
+              console.log(`[updatePagoEstado] Ajustando monto de pago #${id} de ${pagoActual.monto} a ${extractInfo.montoNum} según extracto bancario`);
+              const refExt = extractInfo.referencias[0];
+              const pRef = (pagoActual.referencia || "").replace(/\D/g, "");
+              const shouldUpdateRef = refExt && pRef && refExt.endsWith(pRef.slice(-5)) && refExt.length > pRef.length;
+              await updatePagoEdicion(id, {
+                monto: String(extractInfo.montoNum),
+                referencia: shouldUpdateRef ? refExt : pagoActual.referencia,
+              });
+            }
+          }
+        }
+      }
+
+      const updated = await updatePagoEstado(id, estado, validadoPor, observaciones);
       if (!updated) return res.status(404).json({ message: "Pago no encontrado" });
       res.json(updated);
     } catch (e: any) {
       console.error("Error updateEstado:", e.message);
-      res.status(500).json({ message: "Error al actualizar estado" });
+      res.status(500).json({ message: "Error al actualizar estado: " + e.message });
     }
   });
 

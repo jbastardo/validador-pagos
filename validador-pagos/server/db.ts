@@ -143,6 +143,17 @@ export async function updatePagoEdicion(id: string | number, data: {
   return updated;
 }
 
+// Normaliza fecha a YYYY-MM-DD desde cualquier formato
+export function normalizeDate(f: string): string {
+  if (!f) return "";
+  // Already YYYY-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}/.test(f)) return f.slice(0, 10);
+  // DD/MM/YYYY or DD-MM-YYYY
+  const m = f.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  return f.slice(0, 10);
+}
+
 export async function checkDuplicado(
   referencia: string, monto: string, fechaPago: string, tipoPago: string, bancoReceptor?: string, celular?: string, rif?: string, excludeId?: number | string
 ) {
@@ -150,22 +161,27 @@ export async function checkDuplicado(
   const normalizeRef = (ref: string) => ref.replace(/\D/g, "").padStart(10, "0").slice(-10);
   const bancoCode = extractBancoCode(bancoReceptor ?? "");
   const cleanRif = (rif || "").replace(/\D/g, "");
+  const fechaNorm = normalizeDate(fechaPago);
 
   const activePagos = excludeId
     ? allPagos.filter(p => String(p.id) !== String(excludeId))
     : allPagos;
 
+  // 1. Coincidencia por 10 dígitos normalizados en el mismo banco
   if (referencia?.trim()) {
     const refNorm = normalizeRef(referencia);
     if (refNorm !== "0000000000") {
       const dup = activePagos.find(p => {
         const pRefNorm = normalizeRef(p.referencia || "");
-        return pRefNorm === refNorm && extractBancoCode(p.bancoReceptor) === bancoCode;
+        if (pRefNorm !== refNorm) return false;
+        if (extractBancoCode(p.bancoReceptor) !== bancoCode) return false;
+        return true;
       });
       if (dup) return dup;
     }
   }
 
+  // 2. Coincidencia por sufijo (6, 5 y 4 dígitos)
   if (referencia?.trim()) {
     const digits = referencia.replace(/\D/g, "");
     if (digits.length >= 4) {
@@ -180,20 +196,47 @@ export async function checkDuplicado(
           if (extractBancoCode(p.bancoReceptor) !== bancoCode) return false;
 
           const pMonto = parseFloat((p.monto || "0").replace(",", ".")) || 0;
-          // Redondeo a 2 decimales para evitar el bug de punto flotante de IEEE 754 (ej. 14624.00 - 14623.98 = 0.020000000000436557 > 0.02)
+          // Redondeo a 2 decimales para evitar el bug de punto flotante de IEEE 754
           const diffMonto = Math.round(Math.abs(pMonto - montoNorm) * 100) / 100;
+          const pRif = (p.rif || "").replace(/\D/g, "");
+          const mismoRif = cleanRif && pRif && cleanRif === pRif;
 
-          // Si coinciden 6 o más dígitos de la referencia:
-          if (n >= 6) {
-            // Tolerancia de hasta 1.00 Bs (cubre redondeos de centavos en vouchers y diferencias de cálculo)
-            if (diffMonto <= 1.00) return true;
-            // O si coincide la cédula / RIF del cliente
-            const pRif = (p.rif || "").replace(/\D/g, "");
-            if (cleanRif && pRif && cleanRif === pRif) return true;
+          const pFechaNorm = normalizeDate(p.fechaPago);
+          const diffDias = (fechaNorm && pFechaNorm)
+            ? Math.abs((new Date(fechaNorm + "T12:00:00Z").getTime() - new Date(pFechaNorm + "T12:00:00Z").getTime()) / 86400000)
+            : 999;
+          const diaCercano = diffDias <= 1;
+
+          // REGLA CRÍTICA 1: Mismo banco receptor + mismo día (o día contiguo) + misma referencia (>= 5 dígitos terminales)
+          // En un mismo banco receptor en el mismo día no existen dos depósitos distintos con la misma referencia de 5+ dígitos.
+          // Bloquear SIEMPRE, incluso si los montos difieren por céntimos, redondeo o errores tipográficos.
+          if (n >= 5 && diaCercano) {
+            return true;
           }
 
-          // Para 5 o 4 dígitos de sufijo, exigir coincidencia estricta de monto (hasta 0.05 Bs de tolerancia)
-          return diffMonto <= 0.05;
+          // REGLA 2: Para 6 o más dígitos terminales:
+          if (n >= 6) {
+            // Tolerancia de hasta 50.00 Bs para cubrir discrepancias de cálculo / redondeos / errores en vouchers
+            if (diffMonto <= 50.00) return true;
+            // O si coincide la cédula / RIF
+            if (mismoRif) return true;
+          }
+
+          // REGLA 3: Para 5 dígitos terminales:
+          if (n >= 5) {
+            // Si coincide la cédula/RIF o el monto coincide con tolerancia de 1.00 Bs
+            if (mismoRif || diffMonto <= 1.00) return true;
+          }
+
+          // REGLA 4: Para 4 dígitos terminales:
+          if (n >= 4) {
+            // Si coincide la cédula/RIF y monto cercano
+            if (mismoRif && diffMonto <= 1.00) return true;
+            // O coincidencia estricta de monto (hasta 0.05 Bs de tolerancia)
+            return diffMonto <= 0.05;
+          }
+
+          return false;
         });
         if (dupT) return dupT;
       }
@@ -432,17 +475,6 @@ export async function marcarUsado(movId: string) {
   await db.update(extractos).set({ usado: "true" }).where(eq(extractos.id, movId));
 }
 
-// Normaliza fecha a YYYY-MM-DD desde cualquier formato
-function normalizeDate(f: string): string {
-  if (!f) return "";
-  // Already YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}/.test(f)) return f.slice(0, 10);
-  // DD/MM/YYYY or DD-MM-YYYY
-  const m = f.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-  return f.slice(0, 10);
-}
-
 export async function tryMatch(
   tipoPago: string, bancoReceptor: string, fechaPago: string, monto: string, referencia: string, celular: string
 ) {
@@ -457,7 +489,8 @@ export async function tryMatch(
     return null;
   }
   const fechaTarget = new Date(fechaNorm + "T12:00:00Z");
-  const TOLERANCIA_MONTO = 5;
+  // Tolerancia estricta de hasta 0.05 Bs (sólo para mitigar precisión de coma flotante en céntimos)
+  const TOLERANCIA_MONTO = 0.05;
 
   console.log("[tryMatch] tipo=" + tipoPago + " banco=" + bancoCodigo + " fecha=" + fechaNorm + " monto=" + montoNum + " ref=" + referencia + " cel=" + celular + " | extractos disponibles: " + movs.length);
 
@@ -467,25 +500,35 @@ export async function tryMatch(
     const diffDias = Math.abs((fechaTarget.getTime() - new Date(mFechaNorm + "T12:00:00Z").getTime()) / 86400000);
     if (diffDias > 1) continue;
     const mMonto = parseFloat((m.monto || "0").replace(",", "."));
-    if (Math.abs(mMonto - montoNum) > TOLERANCIA_MONTO) continue;
+    const diffMonto = Math.round(Math.abs(mMonto - montoNum) * 100) / 100;
+    if (diffMonto > TOLERANCIA_MONTO) continue;
 
-    if (tipoPago === "Transferencia") {
-      const refPago = (referencia || "").replace(/\D/g, "").slice(-6);
-      const refMov = (m.referencia || "").replace(/\D/g, "").slice(-6);
-      if (refPago && refMov && refPago === refMov) {
-        console.log("[tryMatch] MATCH por referencia: pago ref=" + refPago + " mov ref=" + refMov + " movId=" + m.id);
-        return m;
-      }
-      if (!refPago && !refMov) {
-        console.log("[tryMatch] MATCH sin referencia (ambos vacios) movId=" + m.id);
+    const refPago = (referencia || "").replace(/\D/g, "");
+    const refMov = (m.referencia || "").replace(/\D/g, "");
+
+    // 1. Si ambos tienen al menos 5 dígitos de referencia y coinciden los últimos 5 dígitos:
+    if (refPago.length >= 5 && refMov.length >= 5) {
+      if (refPago.slice(-5) === refMov.slice(-5)) {
+        console.log("[tryMatch] MATCH por referencia (5+ dígitos): pago ref=" + refPago + " mov ref=" + refMov + " movId=" + m.id);
         return m;
       }
     }
+
+    // 2. Si es Transferencia y coinciden en 4 dígitos:
+    if (tipoPago === "Transferencia") {
+      if (refPago.length >= 4 && refMov.length >= 4 && refPago.slice(-4) === refMov.slice(-4)) {
+        console.log("[tryMatch] MATCH Transferencia por referencia (4 dígitos): pago ref=" + refPago + " mov ref=" + refMov + " movId=" + m.id);
+        return m;
+      }
+    }
+
+    // 3. Si es Pago Móvil:
     if (tipoPago === "PagoMovil") {
       const celPago = celular ? celular.replace(/\D/g, "").slice(-9) : "";
       const celMov = m.celular ? m.celular.replace(/\D/g, "").slice(-9) : "";
+      // Solo hacer match por celular si el celular coincide Y el monto coincide exactamente
       if (celPago && celMov && celPago === celMov) {
-        console.log("[tryMatch] MATCH por celular: pago cel=" + celPago + " mov cel=" + celMov + " movId=" + m.id);
+        console.log("[tryMatch] MATCH PagoMovil por celular y monto exacto: pago cel=" + celPago + " mov cel=" + celMov + " movId=" + m.id);
         return m;
       }
     }

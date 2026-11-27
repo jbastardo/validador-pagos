@@ -19,6 +19,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/contexts/AuthContext";
 import { BANCOS_RECEPTOR, extractBancoCode } from "@shared/schema";
+import { parseBankExtractText } from "@shared/extractUtils";
 import { getCajaFromInvoice } from "@/lib/utils";
 
 interface Pago {
@@ -208,7 +209,10 @@ export default function Conciliacion() {
   const updateMutation = useMutation({
     mutationFn: async ({ id, estado, obs }: { id: string; estado: string; obs: string }) => {
       const res = await apiRequest("PATCH", `/api/pagos/${id}/estado`, { estado, validadoPor: user?.email ?? "", observaciones: obs });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.message || "Error al actualizar estado");
+      }
       return res.json();
     },
     onSuccess: () => {
@@ -217,7 +221,7 @@ export default function Conciliacion() {
       setDialogOpen(false);
       toast({ title: "Estado actualizado" });
     },
-    onError: () => toast({ title: "Error al actualizar", variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error al actualizar", description: err.message, variant: "destructive" }),
   });
 
   // ── Mutación cajero ──
@@ -1111,39 +1115,103 @@ export default function Conciliacion() {
 
       {/* ══════════════ MODAL ESTADO Bs ══════════════ */}
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Validar pago en Bs.</DialogTitle></DialogHeader>
-          <div className="space-y-4 py-2">
-            {selected?.rif && (
-              <div className="px-3 py-2 bg-muted/50 rounded-lg">
-                <Label className="text-xs text-muted-foreground">CI / RIF</Label>
-                <p className="text-sm font-medium">{selected.rif}</p>
+      {(() => {
+        const extractInfo = parseBankExtractText(obs);
+        const selectedMontoNum = selected ? parseFloat((selected.monto || "0").replace(",", ".")) : 0;
+        const extractDiff = extractInfo ? Math.round(Math.abs(extractInfo.montoNum - selectedMontoNum) * 100) / 100 : 0;
+        const isMontoMismatched = extractInfo ? extractDiff > 1.00 : false;
+        const isCentsDiff = extractInfo ? (extractDiff > 0 && extractDiff <= 1.00) : false;
+
+        return (
+          <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+            <DialogContent>
+              <DialogHeader><DialogTitle>Validar pago en Bs.</DialogTitle></DialogHeader>
+              <div className="space-y-4 py-2">
+                {selected?.rif && (
+                  <div className="px-3 py-2 bg-muted/50 rounded-lg flex items-center justify-between">
+                    <div>
+                      <Label className="text-xs text-muted-foreground">CI / RIF</Label>
+                      <p className="text-sm font-medium">{selected.rif}</p>
+                    </div>
+                    <div className="text-right">
+                      <Label className="text-xs text-muted-foreground">Monto registrado</Label>
+                      <p className="text-sm font-bold text-primary">Bs. {selected.monto}</p>
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <Label className="text-sm font-medium">Nuevo estado</Label>
+                  <Select value={nuevoEstado} onValueChange={setNuevoEstado}>
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="Selecciona un estado"/></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Verificado">Verificado</SelectItem>
+                      <SelectItem value="Rechazado">Rechazado</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-sm font-medium">Observaciones / Extracto bancario</Label>
+                  <Textarea value={obs} onChange={e => setObs(e.target.value)} placeholder="Pega aquí la línea del extracto bancario o escribe una nota..." className="mt-1 resize-none" rows={3}/>
+                </div>
+
+                {extractInfo && (
+                  <div className={`p-3 rounded-lg border text-xs space-y-1.5 ${
+                    isMontoMismatched 
+                      ? "bg-red-50 border-red-200 text-red-900 dark:bg-red-950/30 dark:border-red-800 dark:text-red-300" 
+                      : isCentsDiff 
+                        ? "bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-300"
+                        : "bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300"
+                  }`}>
+                    <div className="font-semibold flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <Info className="w-4 h-4" />
+                        <span>Extracto bancario detectado</span>
+                      </div>
+                      {extractInfo.referencias[0] && (
+                        <span className="font-mono text-[11px] bg-background/80 px-1.5 py-0.5 rounded border">
+                          Ref: {extractInfo.referencias[0]}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                      <div>
+                        Monto extracto: <span className="font-semibold">Bs. {extractInfo.montoFormatted}</span>
+                      </div>
+                      <div>
+                        Monto en pago: <span className="font-semibold">Bs. {selected?.monto}</span>
+                      </div>
+                    </div>
+                    {isMontoMismatched && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400 font-medium pt-1">
+                        ⚠️ Discrepancia crítica de Bs. {extractDiff.toFixed(2)}. No se puede marcar como "Verificado" porque el monto del pago no coincide con el extracto bancario.
+                      </p>
+                    )}
+                    {isCentsDiff && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-400 pt-0.5">
+                        💡 Diferencia de centavos (Bs. {extractDiff.toFixed(2)}). Al confirmar, el sistema ajustará automáticamente el monto del pago a Bs. {extractInfo.montoFormatted} según el extracto real.
+                      </p>
+                    )}
+                    {!isMontoMismatched && !isCentsDiff && (
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-400 pt-0.5">
+                        ✓ El monto del extracto coincide exactamente con el monto del pago.
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
-            <div>
-              <Label className="text-sm font-medium">Nuevo estado</Label>
-              <Select value={nuevoEstado} onValueChange={setNuevoEstado}>
-                <SelectTrigger className="mt-1"><SelectValue placeholder="Selecciona un estado"/></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="Verificado">Verificado</SelectItem>
-                  <SelectItem value="Rechazado">Rechazado</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label className="text-sm font-medium">Observaciones (opcional)</Label>
-              <Textarea value={obs} onChange={e => setObs(e.target.value)} placeholder="Agrega una nota..." className="mt-1 resize-none" rows={3}/>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button>
-            <Button onClick={() => { if (selected && nuevoEstado) updateMutation.mutate({ id: selected.id, estado: nuevoEstado, obs }); }} disabled={!nuevoEstado || updateMutation.isPending}>
-              {updateMutation.isPending ? "Guardando..." : "Confirmar"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button>
+                <Button 
+                  onClick={() => { if (selected && nuevoEstado) updateMutation.mutate({ id: selected.id, estado: nuevoEstado, obs }); }} 
+                  disabled={!nuevoEstado || updateMutation.isPending || (nuevoEstado === "Verificado" && isMontoMismatched)}
+                >
+                  {updateMutation.isPending ? "Guardando..." : "Confirmar"}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        );
+      })()}
 
       {/* ══════════════ MODAL CAJERO PENDIENTE ══════════════ */}
       <Dialog open={cajPendOpen} onOpenChange={setCajPendOpen}>

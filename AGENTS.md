@@ -126,6 +126,32 @@ Un pago reportado dos veces (Pago Móvil vs Transferencia interbancaria hacia BN
 
 ---
 
+## 2026-11-27 — Bloqueo de Duplicados Mismo Día/Banco y Validación Estricta con Extracto Bancario
+
+### Problema
+1. **Colisión de pagos con montos discrepantes o errores tipográficos**: Se registró un pago por Transferencia con referencia `0000013803` y monto `15.117,10`, y posteriormente la importación de Cashea procesó la misma transacción con referencia `063286013803` y monto `15.177,07` (o viceversa). Como los montos diferían por transposición/redondeo, el validador no detectó el duplicado a pesar de tener la misma fecha (`2026-11-24`), el mismo banco receptor (`0191 BNC`) y los mismos últimos 5 dígitos (`13803`).
+2. **Validación errónea contra el extracto bancario**:
+   - `tryMatch` tenía una tolerancia desmedida de 5.00 Bs (`TOLERANCIA_MONTO = 5`), permitiendo autoconciliar pagos que no coincidían con el extracto bancario.
+   - En la validación manual (`Validar pago en Bs.`), el usuario pegó la línea del extracto bancario (`Abono Pago Movil BNC 63286013803 15.117,07`) en `observaciones` y el sistema permitió marcar como "Verificado" el pago a pesar de que el monto registrado (`15.117,10`) difería del extracto real.
+
+### Cambios
+1. **`validador-pagos/server/db.ts` (`checkDuplicado`)**:
+   - **Regla Estricta Mismo Día + Mismo Banco**: Si dos pagos coinciden en banco receptor, fecha de pago (mismo día o día contiguo) y al menos 5 dígitos terminales de referencia (`n >= 5`), se bloquean inmediatamente como duplicado sin importar diferencias de montos, céntimos o tipo de pago.
+   - Tolerancia para 6+ dígitos ampliada a 50 Bs para atrapar discrepancias numéricas en vouchers.
+2. **`validador-pagos/server/db.ts` (`tryMatch`)**:
+   - Tolerancia de monto reducida a `0.05 Bs` (estrictamente centavos por redondeo de coma flotante).
+   - Coincidencia cruzada de referencias en 5+ dígitos para transferencias y pagos móviles.
+3. **`validador-pagos/shared/extractUtils.ts` (`parseBankExtractText`)**:
+   - Parser universal de líneas de extractos bancarios (BNC, BDV, Banesco) para extraer monto real y referencias.
+4. **`validador-pagos/server/routes.ts` (`PATCH /api/pagos/:id/estado`)**:
+   - Si se pega un extracto bancario en observaciones al verificar:
+     - Si la diferencia de monto es > 1.00 Bs: **bloquea la verificación con error 400**.
+     - Si la diferencia es <= 1.00 Bs (centavos): **sincroniza automáticamente el monto exacto del pago** y la referencia completa al valor real del extracto.
+5. **`validador-pagos/client/src/pages/Conciliacion.tsx`**:
+   - Al pegar el extracto en el modal de validación, detecta en tiempo real monto y referencia, advierte discrepancias y deshabilita el botón de confirmación si el monto difiere del extracto bancario.
+
+---
+
 ## Reglas Universales de Negocio
 
 ### Nombres de Productos (Odoo)

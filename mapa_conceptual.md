@@ -80,8 +80,18 @@ El dashboard consolida dos universos de pagos:
 
 ### 4.4. Detección Inteligente de Pagos Duplicados (`checkDuplicado`)
 - **Regla 1 (Referencia 10 Dígitos & Banco)**: Normaliza la referencia a sus últimos 10 dígitos numéricos y compara con el mismo banco receptor.
-- **Regla 2 (Sufijos de 4, 5 y 6+ Dígitos & RIF / Monto con Redondeo)**:
+- **Regla 2 (Mismo Día + Mismo Banco + Misma Referencia 5+ Dígitos)**:
+  - Si dos transacciones coinciden en banco receptor, fecha de pago (mismo día o día contiguo) y al menos 5 dígitos finales de referencia (`n >= 5`, ej. `13803`), se bloquean inmediatamente como duplicado sin importar diferencias de montos, céntimos o tipo de pago (`Transferencia` vs `PagoMovil`).
+- **Regla 3 (Sufijos de 4, 5 y 6+ Dígitos & RIF / Monto con Redondeo)**:
   - Ante diferencias de formateo de bancos (prefijos de terminal como `000966...` vs rellenos de ceros `00000...`), evalúa sufijos de 6, 5 y 4 dígitos.
-  - Para coincidencias de 6+ dígitos: tolera diferencias de redondeo de hasta 1.00 Bs o coincidencia exacta de Cédula/RIF (`cleanRif === pRif`).
-  - Para 4 y 5 dígitos: tolerancia estricta de hasta 0.05 Bs.
+  - Para coincidencias de 6+ dígitos: tolera diferencias de hasta 50.00 Bs o coincidencia exacta de Cédula/RIF (`cleanRif === pRif`).
+  - Para 5 dígitos: coincidencia de Cédula/RIF o tolerancia de hasta 1.00 Bs.
+  - Para 4 dígitos: tolerancia estricta de hasta 0.05 Bs o mismo RIF con 1.00 Bs.
   - Elimina fallas de precisión flotante IEEE 754 mediante redondeo explícito (`Math.round(...) / 100`).
+
+### 4.5. Validación Estricta y Conciliación con Extractos Bancarios
+- **Tolerancia en Conciliación Automática (`tryMatch`)**: Reducida estrictamente a `0.05 Bs` (eliminando la tolerancia riesgosa previa de 5.00 Bs). Cruza referencias en 5 o más dígitos para transferencias y pagos móviles.
+- **Parser de Extractos en Observaciones (`parseBankExtractText`)**:
+  - Al validar pagos manualmente pegando el extracto del banco (BNC, BDV, Banesco) en observaciones:
+  - Si el monto difiere en más de 1.00 Bs, la validación se bloquea impidiendo verificar pagos inconsistentes.
+  - Si la discrepancia es de centavos (<= 1.00 Bs), el sistema ajusta automáticamente el monto del pago al valor real del extracto bancario y completa la referencia.
