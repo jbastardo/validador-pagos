@@ -69,7 +69,7 @@ function generateHotp(secret: string, counter: number): string {
   return String(code).padStart(6, "0");
 }
 
-export function verifyTotpCode(secret: string, code: string, window = 1): boolean {
+export function verifyTotpCode(secret: string, code: string, window = 2): boolean {
   const cleanCode = String(code || "").replace(/\s+/g, "").trim();
   if (!/^\d{6}$/.test(cleanCode) || !secret) return false;
   const step = Math.floor(Date.now() / 1000 / 30);

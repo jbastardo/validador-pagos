@@ -1394,6 +1394,24 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
   });
 
   // ===== USUARIOS =====
+  app.post("/api/usuarios/reset-2fa", async (req: any, res: any) => {
+    const authUser = (req as any).authUser;
+    if (!isValidConciliadorToken(req) && (!authUser || authUser.rol !== "admin")) {
+      return res.status(403).json({ message: "Requiere permisos de administrador" });
+    }
+    try {
+      const email = String(req.body?.email || "").trim().toLowerCase();
+      if (!email) return res.status(400).json({ message: "Email requerido" });
+      const usuarios = await getUsuarios();
+      const target = usuarios.find((u: any) => u.email && u.email.toLowerCase() === email);
+      if (!target) return res.status(404).json({ message: "Usuario no encontrado" });
+      await updateUsuario(target.id, { totpSecret: null, totpEnabled: "false" });
+      res.json({ ok: true, id: target.id, email: target.email, message: "2FA reiniciado. En el próximo inicio de sesión se mostrará un nuevo QR." });
+    } catch (e: any) {
+      res.status(500).json({ message: "Error al reiniciar 2FA" });
+    }
+  });
+
   app.get("/api/usuarios", requireAdmin, async (_req: any, res: any) => {
     try {
       const usuarios = await getUsuarios();
