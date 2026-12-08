@@ -34,6 +34,16 @@ import {
   verifyPassword,
   verifySessionToken,
 } from "./auth";
+import {
+  buildOtpAuthUri,
+  clearPending2faCookie,
+  extractPending2faCookie,
+  generateTotpSecret,
+  setPending2faCookie,
+  signPending2faToken,
+  verifyPending2faToken,
+  verifyTotpCode,
+} from "./totp";
 
 // Bancos válidos para extractos (solo usado por app de conciliaciones)
 const BANCOS_VALIDOS = BANCOS_RECEPTOR_META.map(b => b.codigo);
@@ -85,10 +95,11 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 
 export async function registerRoutes(httpServer: any, app: any): Promise<void> {
 
-  // Middleware global de autenticación para /api/* (excepto login, logout, me y telegram-webhook)
+  // Middleware global de autenticación para /api/* (excepto login, 2fa/verify, logout, me y telegram-webhook)
   app.use("/api", (req: any, res: any, next: any) => {
     if (
       (req.path === "/auth/login" && req.method === "POST") ||
+      (req.path === "/auth/2fa/verify" && req.method === "POST") ||
       (req.path === "/auth/logout" && req.method === "POST") ||
       (req.path === "/auth/me" && req.method === "GET") ||
       (req.path === "/telegram-webhook" && req.method === "POST")
@@ -122,6 +133,65 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
         }
       }
 
+      // 2FA TOTP obligatorio (Google Authenticator / Authy)
+      const pendingToken = signPending2faToken({ id: u.id, email: u.email });
+      setPending2faCookie(req, res, pendingToken);
+
+      if (u.totpEnabled === "true" && u.totpSecret) {
+        return res.json({
+          require2faVerify: true,
+          email: u.email,
+          nombre: u.nombre,
+        });
+      }
+
+      const secret = u.totpSecret || generateTotpSecret();
+      if (!u.totpSecret) {
+        await updateUsuario(u.id, { totpSecret: secret, totpEnabled: "false" });
+      }
+      const otpauthUri = buildOtpAuthUri("OnProtec Pagos", u.email, secret);
+      return res.json({
+        require2faSetup: true,
+        email: u.email,
+        nombre: u.nombre,
+        secret,
+        otpauthUri,
+      });
+    } catch (e: any) {
+      console.error("Error login:", e.message);
+      res.status(500).json({ message: "Error al verificar credenciales" });
+    }
+  });
+
+  app.post("/api/auth/2fa/verify", async (req: any, res: any) => {
+    try {
+      const code = String(req.body?.code || "").trim();
+      const pendingToken = extractPending2faCookie(req);
+      if (!pendingToken) {
+        return res.status(401).json({ message: "Sesión 2FA expirada. Inicia sesión nuevamente." });
+      }
+      const pending = verifyPending2faToken(pendingToken);
+      if (!pending) {
+        clearPending2faCookie(req, res);
+        return res.status(401).json({ message: "Sesión 2FA expirada o inválida. Inicia sesión nuevamente." });
+      }
+
+      const usuarios = await getUsuarios();
+      const u = usuarios.find((x: any) => x.id === pending.id && x.activo?.toLowerCase() === "true");
+      if (!u || !u.totpSecret) {
+        clearPending2faCookie(req, res);
+        return res.status(401).json({ message: "Configuración 2FA no encontrada. Inicia sesión nuevamente." });
+      }
+
+      if (!verifyTotpCode(u.totpSecret, code)) {
+        return res.status(401).json({ message: "Código 2FA incorrecto. Verifica tu app autenticadora." });
+      }
+
+      if (u.totpEnabled !== "true") {
+        await updateUsuario(u.id, { totpEnabled: "true" });
+      }
+
+      clearPending2faCookie(req, res);
       const token = signSessionToken({
         id: u.id,
         nombre: u.nombre,
@@ -132,12 +202,13 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       setSessionCookie(req, res, token);
       res.json({ id: u.id, nombre: u.nombre, email: u.email, rol: u.rol, solicitudes: u.solicitudes === "true" });
     } catch (e: any) {
-      console.error("Error login:", e.message);
-      res.status(500).json({ message: "Error al verificar credenciales" });
+      console.error("Error 2fa/verify:", e.message);
+      res.status(500).json({ message: "Error al verificar código 2FA" });
     }
   });
 
   app.post("/api/auth/logout", (req: any, res: any) => {
+    clearPending2faCookie(req, res);
     clearSessionCookie(req, res);
     res.json({ ok: true });
   });

@@ -284,7 +284,20 @@ export async function deletePago(id: string | number) {
 }
 
 // ─── USUARIOS ───────────────────────────────────────────────────────────────────
+let totpColumnsEnsured = false;
+export async function ensureTotpColumns() {
+  if (totpColumnsEnsured) return;
+  try {
+    await pool.query(`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS totp_secret text;`);
+    await pool.query(`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS totp_enabled text NOT NULL DEFAULT 'false';`);
+    totpColumnsEnsured = true;
+  } catch (err: any) {
+    console.warn("[db] Aviso asegurando columnas TOTP en usuarios:", err?.message);
+  }
+}
+
 export async function getUsuarios() {
+  await ensureTotpColumns();
   return await db.select().from(usuarios);
 }
 

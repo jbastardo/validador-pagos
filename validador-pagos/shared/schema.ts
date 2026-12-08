@@ -51,6 +51,8 @@ export const usuarios = pgTable("usuarios", {
   activo: text("activo").notNull().default("true"),
   solicitudes: text("solicitudes").notNull().default("false"),
   telegramChatId: text("telegram_chat_id"),
+  totpSecret: text("totp_secret"),
+  totpEnabled: text("totp_enabled").notNull().default("false"),
   creadoEn: timestamp("creado_en").defaultNow(),
 });
 
