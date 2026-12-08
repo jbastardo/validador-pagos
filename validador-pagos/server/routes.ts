@@ -22,6 +22,18 @@ import { parseBankExtractText } from "../shared/extractUtils";
 import { z } from "zod";
 import { BANCOS_RECEPTOR_META, extractos, pagos, solicitudMensajes, solicitudes } from "../shared/schema";
 import { searchClientes, searchProductos, createCliente, getOdooPosStats, searchOdooFacturas } from "./odoo";
+import {
+  clearSessionCookie,
+  extractRequestToken,
+  hashPassword,
+  isValidConciliadorToken,
+  requireAdmin,
+  requireAuth,
+  setSessionCookie,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from "./auth";
 
 // Bancos válidos para extractos (solo usado por app de conciliaciones)
 const BANCOS_VALIDOS = BANCOS_RECEPTOR_META.map(b => b.codigo);
@@ -73,19 +85,74 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 
 export async function registerRoutes(httpServer: any, app: any): Promise<void> {
 
+  // Middleware global de autenticación para /api/* (excepto login, logout, me y telegram-webhook)
+  app.use("/api", (req: any, res: any, next: any) => {
+    if (
+      (req.path === "/auth/login" && req.method === "POST") ||
+      (req.path === "/auth/logout" && req.method === "POST") ||
+      (req.path === "/auth/me" && req.method === "GET") ||
+      (req.path === "/telegram-webhook" && req.method === "POST")
+    ) {
+      return next();
+    }
+    return requireAuth(req, res, next);
+  });
+
   // ===== AUTH =====
   app.post("/api/auth/login", async (req: any, res: any) => {
     const { email, password } = req.body;
     if (!email || !password) return res.status(400).json({ message: "Campos requeridos" });
     try {
       const usuarios = await getUsuarios();
-      const u = usuarios.find((x: any) => x.email === email && x.password === password && x.activo?.toLowerCase() === "true");
+      const u = usuarios.find(
+        (x: any) =>
+          x.email &&
+          x.email.toLowerCase() === String(email).toLowerCase() &&
+          x.activo?.toLowerCase() === "true"
+      );
       if (!u) return res.status(401).json({ message: "Credenciales incorrectas" });
+      const pwCheck = verifyPassword(String(password), u.password || "");
+      if (!pwCheck.valid) return res.status(401).json({ message: "Credenciales incorrectas" });
+
+      if (pwCheck.needsUpgrade) {
+        try {
+          await updateUsuario(u.id, { password: hashPassword(String(password)) });
+        } catch (upErr: any) {
+          console.warn("[auth] No se pudo auto-migrar hash:", upErr?.message);
+        }
+      }
+
+      const token = signSessionToken({
+        id: u.id,
+        nombre: u.nombre,
+        email: u.email,
+        rol: u.rol,
+        solicitudes: u.solicitudes === "true",
+      });
+      setSessionCookie(req, res, token);
       res.json({ id: u.id, nombre: u.nombre, email: u.email, rol: u.rol, solicitudes: u.solicitudes === "true" });
     } catch (e: any) {
       console.error("Error login:", e.message);
       res.status(500).json({ message: "Error al verificar credenciales" });
     }
+  });
+
+  app.post("/api/auth/logout", (req: any, res: any) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get("/api/auth/me", (req: any, res: any) => {
+    const token = extractRequestToken(req);
+    const payload = token ? verifySessionToken(token) : null;
+    if (!payload) return res.status(401).json({ message: "No autenticado" });
+    res.json({
+      id: payload.id,
+      nombre: payload.nombre,
+      email: payload.email,
+      rol: payload.rol,
+      solicitudes: !!payload.solicitudes,
+    });
   });
 
   // ===== STATS / DASHBOARD =====
@@ -163,9 +230,11 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
 
       const CONCILIADOR_URL = process.env.CONCILIADOR_URL || "";
       if (CONCILIADOR_URL) {
+        const conciliadorHeaders: Record<string, string> = { "Content-Type": "application/json" };
+        if (process.env.CONCILIADOR_SECRET) conciliadorHeaders["x-conciliador-token"] = process.env.CONCILIADOR_SECRET;
         fetch(`${CONCILIADOR_URL}/api/auto-validar-pago`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: conciliadorHeaders,
           body: JSON.stringify({
             pagoId: String(nuevo.id),
             bancoReceptor: data.bancoReceptor,
@@ -262,9 +331,11 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
           // Enviar webhook al conciliador para auto-conciliación
           const CONCILIADOR_URL = process.env.CONCILIADOR_URL || "";
           if (CONCILIADOR_URL && nuevoPago?.id) {
+            const conciliadorHeaders: Record<string, string> = { "Content-Type": "application/json" };
+            if (process.env.CONCILIADOR_SECRET) conciliadorHeaders["x-conciliador-token"] = process.env.CONCILIADOR_SECRET;
             fetch(`${CONCILIADOR_URL}/api/auto-validar-pago`, {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: conciliadorHeaders,
               body: JSON.stringify({
                 pagoId: String(nuevoPago.id),
                 bancoReceptor: "0191",
@@ -515,8 +586,8 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       const { email, password } = req.body;
       if (!email || !password) return res.status(400).json({ message: "Credenciales requeridas" });
       const usuarios = await getUsuarios();
-      const u = usuarios.find((x: any) => x.email === email && x.password === password && x.activo?.toLowerCase() === "true");
-      if (!u) return res.status(401).json({ message: "Credenciales incorrectas" });
+      const u = usuarios.find((x: any) => x.email === email && x.activo?.toLowerCase() === "true");
+      if (!u || !verifyPassword(String(password), u.password || "").valid) return res.status(401).json({ message: "Credenciales incorrectas" });
       if (u.rol !== "admin" && u.rol !== "contabilidad") return res.status(403).json({ message: "Sin permisos para eliminar" });
       const deleted = await deletePago(id);
       if (!deleted) return res.status(404).json({ message: "Pago no encontrado" });
@@ -583,9 +654,11 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
 
       const CONCILIADOR_URL = process.env.CONCILIADOR_URL || "";
       if (CONCILIADOR_URL && updated?.id) {
+        const conciliadorHeaders: Record<string, string> = { "Content-Type": "application/json" };
+        if (process.env.CONCILIADOR_SECRET) conciliadorHeaders["x-conciliador-token"] = process.env.CONCILIADOR_SECRET;
         fetch(`${CONCILIADOR_URL}/api/auto-validar-pago`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: conciliadorHeaders,
           body: JSON.stringify({
             pagoId: String(updated.id),
             bancoReceptor: updated.bancoReceptor || "",
@@ -646,7 +719,7 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
   // ===== EXTRACTOS BANCARIOS (solo usado por app de conciliaciones) =====
 
   // ===== CRON MANUAL =====
-  app.post("/api/cron/run", async (req: any, res: any) => {
+  app.post("/api/cron/run", requireAdmin, async (req: any, res: any) => {
     try {
       const { runCronJobOnce } = require("./cron");
       const result = await runCronJobOnce();
@@ -657,7 +730,7 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
   });
 
   // ===== SOLICITUDES =====
-  app.get("/api/admin/sync-nombres", async (req: any, res: any) => {
+  app.get("/api/admin/sync-nombres", requireAdmin, async (req: any, res: any) => {
     try {
       const allSolicitudes = await db.select().from(solicitudes);
       const toCheck = allSolicitudes.filter(s => s.sku);
@@ -921,8 +994,8 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
     }
   });
 
-  // Serve uploaded solicitud files
-  app.get("/uploads/solicitudes/:filename", (req: any, res: any) => {
+  // Serve uploaded solicitud files (requiere sesión válida)
+  app.get("/uploads/solicitudes/:filename", requireAuth, (req: any, res: any) => {
     const filename = path.basename(req.params.filename); // prevent path traversal
     const filePath = path.join(UPLOADS_DIR, filename);
     if (!fs.existsSync(filePath)) return res.status(404).json({ message: "Archivo no encontrado" });
@@ -1026,8 +1099,8 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       const { email, password } = req.body;
       if (!email || !password) return res.status(400).json({ message: "Credenciales requeridas" });
       const usuarios = await getUsuarios();
-      const u = usuarios.find((x: any) => x.email === email && x.password === password && x.activo?.toLowerCase() === "true");
-      if (!u) return res.status(401).json({ message: "Credenciales incorrectas" });
+      const u = usuarios.find((x: any) => x.email === email && x.activo?.toLowerCase() === "true");
+      if (!u || !verifyPassword(String(password), u.password || "").valid) return res.status(401).json({ message: "Credenciales incorrectas" });
       if (u.rol !== "admin" && u.rol !== "compras") return res.status(403).json({ message: "Sin permisos para eliminar" });
       const deleted = await deleteSolicitud(id);
       if (!deleted) return res.status(404).json({ message: "Solicitud no encontrada" });
@@ -1193,12 +1266,11 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
     }
   });
 
-  // Middleware de autenticación para endpoints del conciliador
-  const CONCILIADOR_SECRET = process.env.CONCILIADOR_SECRET || "";
+  // Middleware de autenticación fail-closed para endpoints del conciliador
   function requireConciliadorToken(req: any, res: any, next: any) {
-    if (!CONCILIADOR_SECRET) return next(); // si no está configurado, se permite (retrocompatibilidad)
-    const token = req.headers["x-conciliador-token"] || req.body?.conciliadorToken;
-    if (token !== CONCILIADOR_SECRET) return res.status(401).json({ message: "Token de conciliador inválido" });
+    if (!isValidConciliadorToken(req)) {
+      return res.status(401).json({ message: "Token de conciliador inválido" });
+    }
     next();
   }
 
@@ -1251,22 +1323,32 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
   });
 
   // ===== USUARIOS =====
-  app.get("/api/usuarios", async (_req: any, res: any) => {
+  app.get("/api/usuarios", requireAdmin, async (_req: any, res: any) => {
     try {
       const usuarios = await getUsuarios();
-      res.json(usuarios);
+      res.json(
+        usuarios.map((u: any) => ({
+          id: u.id,
+          nombre: u.nombre,
+          email: u.email,
+          rol: u.rol,
+          activo: u.activo,
+          solicitudes: u.solicitudes,
+          telegramChatId: u.telegramChatId,
+        }))
+      );
     } catch (e: any) {
       res.status(500).json({ message: "Error al obtener usuarios" });
     }
   });
 
-  app.post("/api/usuarios", async (req: any, res: any) => {
+  app.post("/api/usuarios", requireAdmin, async (req: any, res: any) => {
     try {
       const { nombre, email, password, rol, solicitudes } = req.body;
       if (!nombre || !email || !password) return res.status(400).json({ message: "Campos requeridos" });
       const usuarios = await getUsuarios();
       if (usuarios.find((u: any) => u.email === email)) return res.status(409).json({ message: "El email ya está registrado" });
-      const newUser = await addUsuario({ nombre, email, password, rol: rol ?? "vendedor", activo: "true", solicitudes: solicitudes ?? "false" });
+      const newUser = await addUsuario({ nombre, email, password: hashPassword(String(password)), rol: rol ?? "vendedor", activo: "true", solicitudes: solicitudes ?? "false" });
       res.status(201).json({ id: newUser.id, nombre: newUser.nombre, email: newUser.email, rol: newUser.rol, activo: newUser.activo, solicitudes: newUser.solicitudes });
     } catch (e: any) {
       console.error("Error addUsuario:", e.message);
@@ -1278,11 +1360,15 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
     try {
       const { email, passwordActual, passwordNueva } = req.body;
       if (!email || !passwordActual || !passwordNueva) return res.status(400).json({ message: "Campos requeridos" });
+      const authUser = req.authUser;
+      if (authUser && authUser.rol !== "admin" && authUser.email?.toLowerCase() !== String(email).toLowerCase()) {
+        return res.status(403).json({ message: "No autorizado para cambiar la contraseña de otro usuario" });
+      }
       const usuarios = await getUsuarios();
-      const u = usuarios.find((x: any) => x.email === email && x.password === passwordActual && x.activo?.toLowerCase() === "true");
-      if (!u) return res.status(401).json({ message: "Contraseña actual incorrecta" });
+      const u = usuarios.find((x: any) => x.email === email && x.activo?.toLowerCase() === "true");
+      if (!u || !verifyPassword(String(passwordActual), u.password || "").valid) return res.status(401).json({ message: "Contraseña actual incorrecta" });
       if (passwordNueva.length < 4) return res.status(400).json({ message: "La nueva contraseña debe tener al menos 4 caracteres" });
-      await updateUsuario(u.id, { password: passwordNueva });
+      await updateUsuario(u.id, { password: hashPassword(String(passwordNueva)) });
       res.json({ message: "Contraseña actualizada correctamente" });
     } catch (e: any) {
       console.error("Error cambiar-password:", e.message);
@@ -1290,13 +1376,19 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
     }
   });
 
-  app.patch("/api/usuarios/:id", async (req: any, res: any) => {
+  app.patch("/api/usuarios/:id", requireAdmin, async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const usuarios = await getUsuarios();
       const usuario = usuarios.find((u: any) => String(u.id) === String(id));
       if (!usuario) return res.status(404).json({ message: "Usuario no encontrado" });
-      const updated = await updateUsuario(id, { ...usuario, ...req.body });
+      const patchData: any = { ...usuario, ...req.body };
+      if (req.body.password && String(req.body.password).trim() !== "") {
+        patchData.password = hashPassword(String(req.body.password));
+      } else {
+        patchData.password = usuario.password;
+      }
+      const updated = await updateUsuario(id, patchData);
       res.json({ id: updated.id, nombre: updated.nombre, email: updated.email, rol: updated.rol, activo: updated.activo, solicitudes: updated.solicitudes });
     } catch (e: any) {
       console.error("Error updateUsuario:", e.message);
@@ -1305,14 +1397,14 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
   });
 
 
-  app.delete("/api/usuarios/:id", async (req: any, res: any) => {
+  app.delete("/api/usuarios/:id", requireAdmin, async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const { email, password } = req.body;
       if (!email || !password) return res.status(400).json({ message: "Credenciales requeridas" });
       const usuarios = await getUsuarios();
-      const solicitante = usuarios.find((x: any) => x.email === email && x.password === password && x.activo?.toLowerCase() === "true");
-      if (!solicitante || solicitante.rol !== "admin") return res.status(403).json({ message: "Solo administradores pueden eliminar usuarios" });
+      const solicitante = usuarios.find((x: any) => x.email === email && x.activo?.toLowerCase() === "true");
+      if (!solicitante || !verifyPassword(String(password), solicitante.password || "").valid || solicitante.rol !== "admin") return res.status(403).json({ message: "Solo administradores pueden eliminar usuarios" });
       const objetivo = usuarios.find((u: any) => String(u.id) === String(id));
       if (!objetivo) return res.status(404).json({ message: "Usuario no encontrado" });
       if (String(solicitante.id) === String(id)) return res.status(400).json({ message: "No puedes eliminar tu propia cuenta" });
@@ -1449,7 +1541,7 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
 
   // PATCH /api/permisos-roles — actualiza un permiso (solo admin)
   // Body: { adminEmail: string, adminPassword: string, rol: string, pagina: string, permitido: boolean }
-  app.patch("/api/permisos-roles", async (req: any, res: any) => {
+  app.patch("/api/permisos-roles", requireAdmin, async (req: any, res: any) => {
     try {
       const schema = z.object({
         adminEmail:    z.string().min(1),
@@ -1465,7 +1557,7 @@ export async function registerRoutes(httpServer: any, app: any): Promise<void> {
       const todos = await getUsuarios();
       const admin = todos.find((x: any) =>
         x.email === parsed.data.adminEmail &&
-        x.password === parsed.data.adminPassword &&
+        verifyPassword(parsed.data.adminPassword, x.password || "").valid &&
         x.rol === "admin" &&
         x.activo?.toLowerCase() === "true"
       );

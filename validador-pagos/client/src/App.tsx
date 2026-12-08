@@ -47,7 +47,14 @@ function PermRoute({
 }
 
 function AppRoutes() {
-  const { user } = useAuth();
+  const { user, isLoading } = useAuth();
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background text-muted-foreground text-sm">
+        Verificando sesión...
+      </div>
+    );
+  }
   if (!user) return <Login />;
   return (
     <Router hook={useHashLocation}>

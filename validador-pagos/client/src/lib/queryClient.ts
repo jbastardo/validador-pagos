@@ -43,7 +43,7 @@ export async function apiRequest(
     }
   }
 
-  const res = await fetch(`${API_BASE}${url}`, { method, headers, body });
+  const res = await fetch(`${API_BASE}${url}`, { method, credentials: "include", headers, body });
   // Return response WITHOUT throwing — callers handle errors themselves
   // (throwIfResNotOk is kept for the default queryFn below)
   return res;
@@ -55,7 +55,7 @@ export const getQueryFn: <T>(options: {
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
   async ({ queryKey }) => {
-    const res = await fetch(`${API_BASE}${queryKey.join("/")}`);
+    const res = await fetch(`${API_BASE}${queryKey.join("/")}`, { credentials: "include" });
 
     if (unauthorizedBehavior === "returnNull" && res.status === 401) {
       return null;

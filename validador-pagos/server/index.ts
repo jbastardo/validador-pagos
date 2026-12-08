@@ -77,8 +77,9 @@ app.use((req, res, next) => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+      if (capturedJsonResponse && !path.startsWith("/api/auth") && !path.startsWith("/api/usuarios")) {
+        const serialized = JSON.stringify(capturedJsonResponse);
+        logLine += ` :: ${serialized.length > 200 ? serialized.slice(0, 200) + "..." : serialized}`;
       }
 
       log(logLine);
